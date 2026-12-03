@@ -1,6 +1,6 @@
 # Build a RAG App: A Hands-on Workshop
 
-This public repository is a workshop, not a “clone it and press Run” guide. Fork it to your GitHub account, clone your fork, then customize a small retrieval-augmented generation (RAG) app, test what it knows and does not know, and commit your work to your fork at meaningful checkpoints.
+This public repository is both a working sample and a hands-on workshop. Fork it to your GitHub account, run the fictional demo, then customize a small retrieval-augmented generation (RAG) app, test what it knows and does not know, and commit your work to your fork at meaningful checkpoints.
 
 The project in the original repository is already a working **reference implementation**. Treat its source as the answer key: attempt each checkpoint first, then use the reference section at the end to compare your design. Your fork is your safe place to experiment; your commits and pushes go to your fork, not to the original project.
 
@@ -30,18 +30,25 @@ You need Python 3.10+, Git, and a Gemini API key for the live embedding and chat
 A language model can produce a fluent answer without knowing whether it is true. RAG gives it relevant material from a knowledge collection at question time:
 
 ```mermaid
-flowchart LR
-    files["Your knowledge files"] --> read["Read and split into chunks"]
-    read --> embed["Gemini embedding model"]
-    embed --> index[("FAISS vector index")]
-    question["User question"] --> qembed["Embed the question"]
-    qembed --> search["Find nearby chunks"]
-    index --> search
-    search --> context["Selected context"]
-    context --> prompt["Instructions + question + context"]
-    question --> prompt
-    prompt --> llm["Gemini language model"]
-    llm --> answer["Answer in the browser"]
+flowchart TB
+    subgraph BUILD["A. Build time — run ingest.py when your files change"]
+        files[".txt, .md, .pdf files"] --> read["Read and split into chunks"]
+        read --> chunk_embed["Embed each chunk with Gemini"]
+        chunk_embed --> vectors[("Local FAISS index")]
+        read --> saved_text[("Ordered chunks.pkl")]
+    end
+    subgraph CHAT["B. Question time — run for each chat question"]
+        browser["Browser question"] --> api["FastAPI /api/rag"]
+        api --> query_embed["Embed question with Gemini"]
+        query_embed --> search["FAISS nearest-neighbor search"]
+        vectors --> search
+        search --> chosen["Look up matching text in chunks.pkl"]
+        saved_text --> chosen
+        chosen --> prompt["System rules + context + question"]
+        api --> prompt
+        prompt --> model["Gemini answer model"]
+        model --> response["Answer returned to browser"]
+    end
 ```
 
 The phrase **retrieval-augmented generation** describes those last two stages:
@@ -51,6 +58,8 @@ The phrase **retrieval-augmented generation** describes those last two stages:
 - **Generation:** ask the language model to form an answer using that input.
 
 The index is prepared ahead of time. When the source files change, rebuild it. At question time, the app embeds the question, searches for nearby chunks, and sends selected context to the model. Similarity is not proof: irrelevant passages can be retrieved, and a model can still make mistakes. Evaluation against known answers is part of building the app.
+
+The two lanes are important: ingestion builds a local search structure from source files; chatting searches that structure. The embedding model turns text into numeric vectors so FAISS can compare meaning. Gemini does not search the local FAISS index itself; Python sends the question embedding to FAISS, then sends the selected text and question to Gemini for an answer.
 
 ## Codebase tour: what each part is responsible for
 
@@ -66,7 +75,33 @@ Read this once before changing code. The app is split into small pieces so that 
 | [`static/chatbot.js`](./static/chatbot.js) | Sends a question to the API and displays the response or an error. | It uses `textContent` to display messages rather than interpreting model output as HTML. |
 | [`static/chatbot.css`](./static/chatbot.css) | Styles the chat page. | Change appearance here without changing API or retrieval behavior. |
 | [`tests/test_ingest.py`](./tests/test_ingest.py) | Checks chunking behavior and invalid settings. | These tests call a local function; they do not call Gemini or require an index. |
-| [`.env.example`](./.env.example) and [`.gitignore`](./.gitignore) | Show safe configuration names and keep local secrets/data out of Git. | The example file has placeholders; the actual `.env` is local and ignored. |
+| [`.env.example`](./.env.example) and [`.gitignore`](./.gitignore) | Show safe configuration names and keep local secrets/data out of Git. | The API-key value is a placeholder; the model and owner values are safe demo defaults. The real `.env` is local and ignored. |
+
+### Project map
+
+```text
+Rag_concept/
+|-- examples/
+|   `-- sample_profile.md       # Safe, fictional example to copy
+|-- knowledge_base/
+|   `-- .gitkeep                # Your local documents are ignored
+|-- faiss_index/                # Created by ingest.py; ignored by Git
+|-- templates/chatbot.html      # Browser page structure
+|-- static/
+|   |-- chatbot.css             # Page appearance
+|   `-- chatbot.js              # Sends questions to the API
+|-- tests/test_ingest.py        # Offline chunking tests
+|-- gemini_client.py            # API client and embedding helper
+|-- ingest.py                   # Build-time indexing workflow
+|-- rag.py                      # Question-time retrieval and answer
+|-- main.py                     # FastAPI web/API entry point
+|-- .env.example                # Safe settings template
+|-- .gitignore                  # Excludes local secrets and generated data
+|-- README.md                   # GitHub landing page and quick demo
+`-- WALKTHROUGH.md              # This learning guide
+```
+
+`.venv/` is created separately on each learner's computer and is intentionally not part of this tree or the public repository.
 
 ### Trace one question end to end
 
@@ -82,12 +117,59 @@ The other direction starts with `ingest.py`: it reads the source files, creates 
 
 The handbook explains the project a file at a time. Use this as a guided reading of the implementation before attempting the checkpoints:
 
-1. **Shared model client — `gemini_client.py`.** `load_dotenv()` reads local settings; `GEMINI_API_KEY` is used to create one Gemini client. `embed_text_gemini` sends each input text to the configured embedding model and returns vectors as NumPy `float32`, which FAISS expects. `with_retry` retries rate-limit (`429`) errors with increasing waits, then allows other errors to surface. The ingestion and question paths must use the same embedding model so their vectors have compatible dimensions and meaning.
-2. **Build the knowledge index — `ingest.py`.** `read_file` reads text or extracts PDF page text. `split_into_chunks` collapses whitespace, keeps chunks within the configured character limit, and repeats a small overlap so facts around a boundary are less likely to be separated. `build_index` embeds the chunks, adds vectors to `IndexFlatL2`, and writes the vector index and ordered text chunks together. FAISS returns vector positions, so changing the order or only one of those files would associate search results with the wrong text. The chunk file is a pickle: only load one created by this project yourself.
-3. **Retrieve and answer — `rag.py`.** The module loads both saved files. `detect_intent` and `normalize_query` are simple keyword routing for contact, education, and experience questions; they are heuristics, not an AI classifier, and may need changing or removing in another domain. `retrieve_context` embeds a question, asks FAISS for nearby chunks, and declines to pass context when the closest distance exceeds the threshold. `ask_llm` then sends the question, selected context (or a no-context marker), and system rules to Gemini. The rules guide the answer but cannot guarantee correctness or safety.
-4. **Expose the API — `main.py`.** `RAGQuery` is the input contract: a query must contain 1–1,000 characters. `GET /` serves the page; `POST /api/rag` calls retrieval and generation, returning `{"answer": ...}`. Gemini API failures are logged and surfaced as an HTTP 502 response instead of returning a fake success.
-5. **Connect the browser — `templates/chatbot.html`, `static/chatbot.js`, and `static/chatbot.css`.** HTML IDs are the connection points used by JavaScript. The submit handler sends JSON with `fetch`, shows a pending state, then displays the answer. It uses `textContent` so a model response is treated as text, not executable HTML. CSS controls appearance without changing the RAG logic.
-6. **Check behavior — `tests/test_ingest.py` and your manual test set.** Automated tests cover chunk splitting without network calls. Your manual questions separately check whether useful context was found and whether the model's answer is supported by it.
+#### Step 1 — One Gemini client for embeddings and answers
+
+`gemini_client.py` is shared by the index builder and the chat path. This is why the API key, model client, and embedding function are not duplicated in `ingest.py` and `rag.py`. The safe settings file looks like this:
+
+```dotenv
+GEMINI_API_KEY=your_api_key_here
+GEMINI_MODEL=gemini-3.5-flash-lite
+EMBEDDING_MODEL=gemini-embedding-001
+```
+
+The value in `.env.example` is only a placeholder; put your real key in ignored `.env`. `embed_text_gemini` sends each text to the embedding model and returns a `float32` NumPy array. `with_retry` retries rate-limit (`429`) errors with increasing waits, then allows other errors to surface. Keep one embedding model for both source chunks and user questions; vectors from different embedding models cannot be searched together.
+
+#### Step 2 — Read, chunk, and index the knowledge
+
+`ingest.py` accepts `.txt`, `.md`, and `.pdf` files. It extracts their text, normalizes whitespace, and splits it into character-sized chunks. The defaults are `CHUNK_SIZE=800` and `CHUNK_OVERLAP=120`; overlap repeats some text between neighboring chunks. This can preserve the relation between a fact and its subject when a boundary falls in the middle of a passage.
+
+The code embeds each chunk, creates a FAISS `IndexFlatL2`, and saves two matching artifacts:
+
+- `faiss_index/kb.index` stores vectors for nearest-neighbor search.
+- `faiss_index/chunks.pkl` stores the corresponding strings in the same order.
+
+FAISS search results are positions, not text, so both files must be rebuilt together whenever your source files or embedding model change. The chunk pickle is loaded by the app; do not use one downloaded from an untrusted source.
+
+**Expected terminal checkpoint for the provided profile:** one line reports `profile.md: 1 chunks`, followed by an embedding progress line and a `Saved 1 vectors ...` line. The dimension in the last line depends on the embedding model's output. The generated `faiss_index/` stays local and ignored by Git.
+
+#### Step 3 — Retrieve evidence before asking the model
+
+`rag.py` loads the index and chunk list when the module starts. That is why indexing must finish before Uvicorn starts. The project includes `detect_intent` and `normalize_query` for a few portfolio words (contact, education, experience). These use keyword checks; they are not semantic classification and may misfire. For a different use case, adapt or remove that routing.
+
+`retrieve_context` turns a question into an embedding and calls FAISS for the closest chunks. It returns `None` when the closest distance is past `threshold`; otherwise, it returns the selected chunks as text. This project uses `IndexFlatL2`, where smaller distance means closer in the vector space, not a probability that the answer is right. The default `k=3` and `threshold=1.5` are starting values to evaluate, not universal constants.
+
+`SYSTEM_PROMPT` tells the model whose questions it should answer, what to do when context is missing, and how to treat retrieved text. `ask_llm` sends that instruction separately from the question/context and sets `temperature=0` to reduce variation. This separation is clearer than mixing rules into user content, but prompt rules are not a security boundary and need to be tested.
+
+#### Step 4 — Put a small API in front of RAG
+
+In `main.py`, FastAPI provides the browser page and one JSON endpoint. The request model is the API contract:
+
+```python
+class RAGQuery(BaseModel):
+    query: str = Field(min_length=1, max_length=1000)
+```
+
+An empty or overlong query is rejected with HTTP 422 before Gemini is called. A valid `POST /api/rag` request calls retrieval and generation, then returns `{"answer": "..."}`. Gemini API errors are logged and returned as HTTP 502; the API does not disguise a failed request as an answer. The current service has no rate limiting, so do not expose it publicly as-is.
+
+The endpoint is a normal synchronous `def`: the Gemini calls wait for network responses, and FastAPI runs synchronous endpoint functions in its worker pool. The handler logs technical API errors on the server while returning a shorter, useful error to the browser.
+
+#### Step 5 — Connect the page to the API
+
+`templates/chatbot.html` defines the message area and form. `static/chatbot.js` finds elements by IDs, sends the submitted question with `fetch('/api/rag', ...)`, then replaces the pending message with the returned answer. Keep those IDs in sync if you edit the HTML. `textContent` displays the model's response as plain text rather than asking the browser to interpret it as HTML. `static/chatbot.css` only controls visual presentation.
+
+#### Step 6 — Test the pieces and the whole app
+
+`tests/test_ingest.py` exercises deterministic chunking rules without a key, network, or FAISS index. The manual evaluation later in this guide checks the parts those unit tests do not: relevance of retrieved context and factual support for the generated answer. Keep those checks separate. If the context is wrong, investigate files, chunking, query routing, and the threshold. If context is right but the answer is wrong, inspect the system prompt and model response.
 
 One privacy detail to understand: the index is local, but ingestion sends each source chunk to Gemini to create its embedding. Each chat question is also sent for embedding, and the selected context is sent with the question for answer generation. Use only material you are willing to send to that service.
 
@@ -161,6 +243,20 @@ Run the offline tests:
 **Checkpoint complete when:** dependencies install and the tests pass. The reference baseline has seven chunking tests. These tests do not need a Gemini key or a FAISS index.
 
 Do not make an empty commit just to mark this step; your first workshop commit comes with the next checkpoint.
+
+### Create a Gemini API key and keep it private
+
+The app uses the Gemini API twice: to embed each knowledge chunk when you build the index, and to embed questions and generate answers while chatting.
+
+1. Open [Google AI Studio's API key page](https://aistudio.google.com/apikey) and sign in with your Google account.
+2. Select an existing Google AI project or create one if prompted. Choose **Create API key** (the exact button wording may change).
+3. Copy the generated key and keep it in a password manager or another private location. Never paste it into this guide, source code, a public issue, a screenshot, or a GitHub commit.
+4. In the next step, copy `.env.example` to `.env` and paste the key only into the `GEMINI_API_KEY` value using a local editor, such as Notepad or VS Code. In PowerShell, you can open it with `notepad .env`. The `.env` file is ignored by Git.
+5. Review your project's current model access, rate limits, privacy terms, and pricing in Google AI Studio before sending documents. Free-tier access and quotas can change and may differ by account or region.
+
+**Checkpoint — key created:** you can see an API key in AI Studio and know where it is stored privately. If you capture a screenshot for your own notes, hide or crop the key value first; never add that screenshot to the public repository.
+
+If you do not have a key yet, you can still install the dependencies and run the offline tests. Skip indexing and live chat until you have one; those steps require API access.
 
 ### Quick demo — see the reference app work first
 
@@ -306,6 +402,20 @@ After the test passes, build the index. This is the first step that requires the
 
 You should see a chunk count and a message that vectors were saved. The script creates `faiss_index/kb.index` and `faiss_index/chunks.pkl`; both are generated files and must stay out of Git. Re-run ingestion every time you change the source documents or the embedding model.
 
+Before starting the web server, try the command-line chat included at the bottom of `rag.py`:
+
+```powershell
+.\.venv\Scripts\python.exe rag.py
+```
+
+```sh
+.venv/bin/python rag.py
+```
+
+Ask **“What app did Jordan build?”** and compare the answer with `knowledge_base/profile.md`. Ask a question the sample cannot answer, then press Enter on an empty prompt to exit. This isolates retrieval and generation from the browser and API layers.
+
+**Expected terminal checkpoint:** for a supported question, the terminal prints `Context found: yes` and a short answer supported by the file. An unsupported question should be refused; because retrieval can return a weakly related chunk, check both the context message and the answer against the source rather than treating one run as proof.
+
 **Commit the test, not the generated index or private data:**
 
 ```powershell
@@ -328,6 +438,8 @@ Start the app from the repository root:
 ```
 
 Open <http://127.0.0.1:8000>. Ask the three answerable questions from your evaluation table, then ask the missing-phone-number question. Compare every response with your source; a fluent answer is not automatically a correct one.
+
+**Expected browser checkpoint:** Uvicorn reports that it is serving at `http://127.0.0.1:8000`; `/docs` lists `GET /` and `POST /api/rag`; the chat page shows your question and a response. In the default styling, the user message is dark and right-aligned, while the assistant response has a light background. The exact wording depends on the model.
 
 To print the distances FAISS returns, enable retrieval debugging **before** starting the server:
 
@@ -404,11 +516,24 @@ With the server running, test the browser UI from start to finish:
 4. Ask something unrelated.
 5. Check browser/API behavior if the server is stopped or an error occurs.
 
+Use a small manual test set like the handbook's. Record whether retrieval found useful context and whether the answer is supported separately:
+
+| Test type | Example | Expected check |
+| --- | --- | --- |
+| Direct fact | “What app did Jordan build?” | The source says PantryPal and the answer reflects it. |
+| Paraphrase | “Which project tracks pantry items?” | A paraphrase retrieves the same project even without repeating the source wording. |
+| Topic keyword | “Where did Jordan study?” | The education routing finds Northstar College; try “education” or “degree” too. |
+| Missing fact | “What is Jordan’s phone number?” | The assistant declines because no number is in the source. |
+| Other person | “What did Taylor build?” | The personal assistant declines rather than borrowing Jordan's facts. |
+| Greeting | “Hi” | A short, polite response is acceptable even without a factual answer. |
+
+For each question, note the retrieved distance shown by `DEBUG_RETRIEVAL`, whether context was found, whether the response matches the file, and pass/fail. A confident or polite answer is not proof of correct retrieval. Repeat the same set after changing a threshold or prompt so you can compare results.
+
 The API is `POST /api/rag`; interactive API documentation is at <http://127.0.0.1:8000/docs>. Run the automated suite one last time:
 
 ### Your API check
 
-In `/docs`, send a normal question and confirm the response has an `answer` field. Then send an empty query and a query longer than 1,000 characters; `main.py`'s Pydantic model should reject both with HTTP 422 before calling the RAG code. This demonstrates the distinction between request validation (the API boundary) and answer quality (retrieval and generation).
+In `/docs`, expand `POST /api/rag`, choose **Try it out**, and send `{"query":"What app did Jordan build?"}`. Confirm the response has an `answer` field. Then send an empty query and a query longer than 1,000 characters; `main.py`'s Pydantic model should reject both with HTTP 422 before calling the RAG code. This demonstrates the distinction between request validation (the API boundary) and answer quality (retrieval and generation).
 
 If you change the API request shape or validation rules as an extension, update `RAGQuery` in `main.py` and test both accepted and rejected inputs. Do not weaken the input limits without a reason.
 

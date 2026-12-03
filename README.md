@@ -29,7 +29,7 @@ Copy-Item .env.example .env
 Copy-Item examples\sample_profile.md knowledge_base\profile.md
 ```
 
-Open `.env`, add your own value for `GEMINI_API_KEY`, and save it. The example owner name already matches the fictional profile. Never commit `.env`.
+Open `.env`, add your own value for `GEMINI_API_KEY`, and save it. The example owner name already matches the fictional profile. If you need a key, follow [the API-key steps in the walkthrough](./WALKTHROUGH.md#create-a-gemini-api-key-and-keep-it-private). Never commit `.env`.
 
 Build the local index, then start the app:
 
