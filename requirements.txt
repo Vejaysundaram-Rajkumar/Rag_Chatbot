@@ -6,4 +6,3 @@ numpy
 python-dotenv
 pymupdf
 pytest
-httpx

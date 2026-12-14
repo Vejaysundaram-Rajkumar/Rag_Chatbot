@@ -55,9 +55,6 @@ def retrieve_context(query: str, k: int = 3, threshold: float = 1.5) -> str | No
     query_vec = embed_text_gemini([query_text])
     distances, indices = index.search(query_vec, k)
 
-    if os.getenv("DEBUG_RETRIEVAL"):
-        print("Distances:", distances[0])
-
     if distances[0][0] > threshold:
         return None
     return "\n\n".join(chunks[i] for i in indices[0] if i != -1)

@@ -1,10 +1,31 @@
+# Python environments and generated files
 .venv/
 venv/
 __pycache__/
+*.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+build/
+dist/
+htmlcov/
+.coverage
+
+# Local configuration and secrets
 .env
 .env.*
 !.env.example
+
+# IDE and operating system files
+.vscode/
+.idea/
+*.log
+logs/
+.DS_Store
+Thumbs.db
+
+# Generated RAG data and local documents
 faiss_index/
 knowledge_base/*
 !knowledge_base/.gitkeep
